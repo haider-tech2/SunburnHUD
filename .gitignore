@@ -1,0 +1,27 @@
+# Gradle / Fabric Loom
+.gradle/
+build/
+run/
+out/
+!gradle/wrapper/gradle-wrapper.jar
+
+# IDEs
+.idea/
+*.iml
+*.ipr
+*.iws
+.vscode/
+.settings/
+.classpath
+.project
+
+# Java / Crash logs
+*.class
+*.log
+hs_err_pid*
+replay_pid*
+
+# OS junk
+.DS_Store
+Thumbs.db
+desktop.ini

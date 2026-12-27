@@ -5,7 +5,8 @@
   "compatibilityLevel": "JAVA_21",
   "client": [
     "InGameHudMixin",
-    "LivingEntityAccessor"
+    "LivingEntityAccessor",
+    "PointBlankHudSuppressMixin"
   ],
   "injectors": {
     "defaultRequire": 1
