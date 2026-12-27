@@ -1,0 +1,23 @@
+{
+  "schemaVersion": 1,
+  "id": "dmzhud",
+  "version": "1.0.0",
+  "name": "DMZ Tactical HUD",
+  "description": "Tactical client HUD: sliding top compass, scaling armor plate bar, and full-screen pulsing red damage vignette.",
+  "mixins": [
+  	"dmzhud.mixins.json"
+  ],
+  "authors": ["Tech"],
+  "environment": "client",
+  "entrypoints": {
+    "client": [
+      "com.project.dmzhud.DmzHudClient"
+    ]
+  },
+  "depends": {
+    "fabricloader": ">=0.16.0",
+    "minecraft": "~1.21.1",
+    "java": ">=21",
+    "fabric-api": "*"
+  }
+}
