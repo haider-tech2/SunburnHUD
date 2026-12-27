@@ -1,4 +1,4 @@
-# DMZ Tactical HUD (Fabric 1.21.1)
+# SUNBURN Tactical HUD (Fabric 1.21.1)
 
 Client-side Minecraft 1.21.1 Fabric mod providing:
 - **Top Sliding Compass** with dark translucent backing, neon green accent strip, and bearing readout (`000°–359°`)
