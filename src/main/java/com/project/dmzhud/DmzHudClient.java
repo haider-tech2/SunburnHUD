@@ -1,31 +1,40 @@
 package com.project.dmzhud;
 
+import com.project.dmzhud.audio.CombatAudio;
+import com.project.dmzhud.hud.CombatTracker;
+import com.project.dmzhud.hud.MinimapRenderer;
 import com.project.dmzhud.hud.TacticalHudRenderer;
 import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
+import net.fabricmc.fabric.api.client.networking.v1.ClientPlayConnectionEvents;
 import net.fabricmc.fabric.api.client.rendering.v1.HudRenderCallback;
-import net.minecraft.client.MinecraftClient;
+import net.fabricmc.fabric.api.event.player.AttackEntityCallback;
+import net.minecraft.util.ActionResult;
 
 public class DmzHudClient implements ClientModInitializer {
-    public static final String MOD_ID = "dmzhud";
-    private static int lastHurtTime = 0;
 
     @Override
     public void onInitializeClient() {
-        HudRenderCallback.EVENT.register(TacticalHudRenderer::render);
+        CombatAudio.init();
+
+        AttackEntityCallback.EVENT.register((player, world, hand, entity, hitResult) -> {
+            if (world.isClient && entity != null) {
+                CombatTracker.onLocalAttack(entity);
+            }
+            return ActionResult.PASS;
+        });
 
         ClientTickEvents.END_CLIENT_TICK.register(client -> {
-            if (client.player == null) {
-                lastHurtTime = 0;
-                return;
-            }
-            int currentHurt = client.player.hurtTime;
-            if (currentHurt > lastHurtTime && currentHurt > 0) {
-                boolean heavy = client.player.getHealth() <= 6.0f;
-                TacticalHudRenderer.triggerDamageFlash(heavy ? 1.0f : 0.65f);
-            }
-            lastHurtTime = currentHurt;
-            TacticalHudRenderer.tick();
+            CombatTracker.tick(client);
+            MinimapRenderer.tick(client);
+        });
+
+        HudRenderCallback.EVENT.register((drawContext, tickCounter) ->
+                TacticalHudRenderer.render(drawContext, tickCounter.getTickDelta(false)));
+
+        ClientPlayConnectionEvents.DISCONNECT.register((handler, client) -> {
+            CombatTracker.reset();
+            MinimapRenderer.reset();
         });
     }
 }

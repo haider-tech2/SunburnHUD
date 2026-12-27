@@ -1,9 +1,11 @@
 {
   "required": true,
+  "minVersion": "0.8",
   "package": "com.project.dmzhud.mixin",
   "compatibilityLevel": "JAVA_21",
   "client": [
-    "InGameHudMixin"
+    "InGameHudMixin",
+    "LivingEntityAccessor"
   ],
   "injectors": {
     "defaultRequire": 1
