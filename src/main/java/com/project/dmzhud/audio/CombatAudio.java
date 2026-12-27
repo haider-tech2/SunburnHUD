@@ -21,7 +21,7 @@ public final class CombatAudio {
     private static final int MAX_CONCURRENT_CLIPS = 6;
 
     private static final AtomicInteger ACTIVE_CLIPS = new AtomicInteger(0);
-    private static final ExecutorService EXECUTOR = Executors.newCachedThreadPool(r -> {
+    private static final ExecutorService EXECUTOR = Executors.newFixedThreadPool(4, r -> {
         Thread t = new Thread(r, "dmzhud-audio");
         t.setDaemon(true);
         return t;
@@ -29,6 +29,8 @@ public final class CombatAudio {
 
     private static volatile boolean initialized = false;
     private static byte[] hitmarkerPcm;
+    private static byte[] armorHitPcm;
+    private static byte[] temperedHitPcm;
     private static byte[] critBreakPcm;
     private static byte[] killConfirmPcm;
     private static byte[] incomingHitPcm;
@@ -36,18 +38,34 @@ public final class CombatAudio {
 
     private CombatAudio() {}
 
-    public static void init() {
+    public static synchronized void init() {
         if (initialized) return;
         initialized = true;
-        hitmarkerPcm = genHitmarker();
-        critBreakPcm = genCritOrArmorBreak();
-        killConfirmPcm = genKillConfirm();
-        incomingHitPcm = genIncomingHit();
-        downedPcm = genDowned();
+        try {
+            hitmarkerPcm = genHitmarker();
+            armorHitPcm = genArmorHit(false);
+            temperedHitPcm = genArmorHit(true);
+            critBreakPcm = genCritOrArmorBreak();
+            killConfirmPcm = genKillConfirm();
+            incomingHitPcm = genIncomingHit();
+            downedPcm = genDowned();
+        } catch (Throwable ignored) {
+            // Fall back safely to vanilla sound events on headless/broken audio systems.
+        }
     }
 
     public static void playHitmarker() {
         play(hitmarkerPcm, 0.85f, SoundEvents.ENTITY_ARROW_HIT_PLAYER, 0.45f, 1.95f);
+    }
+
+    public static void playArmorHit(boolean tempered) {
+        play(
+                tempered ? temperedHitPcm : armorHitPcm,
+                tempered ? 0.90f : 0.82f,
+                SoundEvents.BLOCK_AMETHYST_BLOCK_HIT,
+                tempered ? 0.55f : 0.45f,
+                tempered ? 1.85f : 1.55f
+        );
     }
 
     public static void playCritOrArmorBreak() {
@@ -72,43 +90,57 @@ public final class CombatAudio {
         float masterVol = getEffectiveVolume() * gain;
         if (masterVol <= 0.005f) return;
 
-        if (basePcm == null || ACTIVE_CLIPS.get() >= MAX_CONCURRENT_CLIPS) {
-            playFallback(fallback, fbVol * masterVol, fbPitch);
+        // Reserve slot BEFORE submitting so rapid bursts cannot bypass MAX_CONCURRENT_CLIPS.
+        if (basePcm == null) {
+            playFallback(fallback, fbVol * gain, fbPitch);
+            return;
+        }
+        int slot = ACTIVE_CLIPS.incrementAndGet();
+        if (slot > MAX_CONCURRENT_CLIPS) {
+            ACTIVE_CLIPS.decrementAndGet();
+            playFallback(fallback, fbVol * gain, fbPitch);
             return;
         }
 
         final byte[] scaled = scalePcm(basePcm, Math.min(1.0f, masterVol));
-        EXECUTOR.execute(() -> {
-            Clip clip = null;
-            final AtomicBoolean released = new AtomicBoolean(false);
-            try {
-                ACTIVE_CLIPS.incrementAndGet();
-                clip = AudioSystem.getClip();
-                final Clip ref = clip;
-                ref.addLineListener(event -> {
-                    if (event.getType() == LineEvent.Type.STOP) {
-                        if (released.compareAndSet(false, true)) {
-                            ACTIVE_CLIPS.decrementAndGet();
-                            try {
-                                ref.close();
-                            } catch (Throwable ignored) {}
+        try {
+            EXECUTOR.execute(() -> {
+                Clip clip = null;
+                final AtomicBoolean released = new AtomicBoolean(false);
+                try {
+                    clip = AudioSystem.getClip();
+                    final Clip ref = clip;
+                    ref.addLineListener(event -> {
+                        if (event.getType() == LineEvent.Type.STOP) {
+                            // Dispatch close off the audio mixer callback thread to avoid JVM deadlocks.
+                            EXECUTOR.execute(() -> releaseClip(ref, released));
                         }
-                    }
-                });
-                ref.open(FORMAT, scaled, 0, scaled.length);
-                ref.start();
-            } catch (Throwable t) {
-                if (released.compareAndSet(false, true)) {
-                    ACTIVE_CLIPS.decrementAndGet();
+                    });
+                    ref.open(FORMAT, scaled, 0, scaled.length);
+                    ref.start();
+                } catch (Throwable t) {
+                    releaseClip(clip, released);
+                    playFallback(fallback, fbVol * gain, fbPitch);
                 }
-                if (clip != null) {
-                    try {
-                        clip.close();
-                    } catch (Throwable ignored) {}
-                }
-                playFallback(fallback, fbVol * masterVol, fbPitch);
+            });
+        } catch (Throwable t) {
+            ACTIVE_CLIPS.decrementAndGet();
+            playFallback(fallback, fbVol * gain, fbPitch);
+        }
+    }
+
+    private static void releaseClip(Clip clip, AtomicBoolean released) {
+        if (released.compareAndSet(false, true)) {
+            ACTIVE_CLIPS.updateAndGet(v -> Math.max(0, v - 1));
+            if (clip != null) {
+                try {
+                    clip.stop();
+                } catch (Throwable ignored) {}
+                try {
+                    clip.close();
+                } catch (Throwable ignored) {}
             }
-        });
+        }
     }
 
     private static float getEffectiveVolume() {
@@ -124,6 +156,7 @@ public final class CombatAudio {
         if (client == null || sound == null) return;
         client.execute(() -> {
             if (client.player != null) {
+                // Do NOT pre-multiply by master/player slider; client.player.playSound applies them.
                 client.player.playSound(sound, Math.max(0.05f, Math.min(1.0f, volume)), pitch);
             }
         });
@@ -153,7 +186,6 @@ public final class CombatAudio {
         return pcm;
     }
 
-    // Crisp MW-style hitmarker tick
     private static byte[] genHitmarker() {
         int len = (int) (SAMPLE_RATE * 0.055);
         double[] buf = new double[len];
@@ -168,7 +200,22 @@ public final class CombatAudio {
         return toPcm16(buf);
     }
 
-    // Ceramic armor crack + metallic double ping
+    private static byte[] genArmorHit(boolean tempered) {
+        int len = (int) (SAMPLE_RATE * 0.075);
+        double[] buf = new double[len];
+        Random rng = new Random(tempered ? 5150L : 31337L);
+        double f1 = tempered ? 2950.0 : 2100.0;
+        double f2 = tempered ? 4120.0 : 3120.0;
+        for (int i = 0; i < len; i++) {
+            double t = i / SAMPLE_RATE;
+            double click = (rng.nextDouble() * 2.0 - 1.0) * Math.exp(-t * 280.0) * 0.34;
+            double plate = Math.sin(2.0 * Math.PI * f1 * t) * Math.exp(-t * 95.0) * 0.38
+                         + Math.sin(2.0 * Math.PI * f2 * t) * Math.exp(-t * 125.0) * 0.26;
+            buf[i] = click + plate;
+        }
+        return toPcm16(buf);
+    }
+
     private static byte[] genCritOrArmorBreak() {
         int len = (int) (SAMPLE_RATE * 0.115);
         double[] buf = new double[len];
@@ -190,7 +237,6 @@ public final class CombatAudio {
         return toPcm16(buf);
     }
 
-    // Double-snap kill confirm ("ka-tink!")
     private static byte[] genKillConfirm() {
         int len = (int) (SAMPLE_RATE * 0.165);
         double[] buf = new double[len];
@@ -208,7 +254,6 @@ public final class CombatAudio {
         return toPcm16(buf);
     }
 
-    // Punchy low ballistic impact when player takes damage
     private static byte[] genIncomingHit() {
         int len = (int) (SAMPLE_RATE * 0.14);
         double[] buf = new double[len];
@@ -227,7 +272,6 @@ public final class CombatAudio {
         return toPcm16(buf);
     }
 
-    // Sub drop + slow muffled double heartbeat + subtle ringing when downed
     private static byte[] genDowned() {
         int len = (int) (SAMPLE_RATE * 0.95);
         double[] buf = new double[len];

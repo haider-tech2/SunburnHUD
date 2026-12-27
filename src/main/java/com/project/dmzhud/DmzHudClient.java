@@ -12,27 +12,32 @@ import net.fabricmc.fabric.api.event.player.AttackEntityCallback;
 import net.minecraft.util.ActionResult;
 
 public class DmzHudClient implements ClientModInitializer {
-
     @Override
     public void onInitializeClient() {
         CombatAudio.init();
-
-        AttackEntityCallback.EVENT.register((player, world, hand, entity, hitResult) -> {
-            if (world.isClient && entity != null) {
-                CombatTracker.onLocalAttack(entity);
-            }
-            return ActionResult.PASS;
-        });
 
         ClientTickEvents.END_CLIENT_TICK.register(client -> {
             CombatTracker.tick(client);
             MinimapRenderer.tick(client);
         });
 
-        HudRenderCallback.EVENT.register((drawContext, tickCounter) ->
-                TacticalHudRenderer.render(drawContext, tickCounter.getTickDelta(false)));
+        HudRenderCallback.EVENT.register((drawContext, renderTickCounter) ->
+                TacticalHudRenderer.render(drawContext, renderTickCounter.getTickDelta(true))
+        );
+
+        AttackEntityCallback.EVENT.register((player, world, hand, entity, hitResult) -> {
+            if (world.isClient()) {
+                CombatTracker.onLocalAttack(entity);
+            }
+            return ActionResult.PASS;
+        });
 
         ClientPlayConnectionEvents.DISCONNECT.register((handler, client) -> {
+            CombatTracker.reset();
+            MinimapRenderer.reset();
+        });
+
+        ClientPlayConnectionEvents.JOIN.register((handler, sender, client) -> {
             CombatTracker.reset();
             MinimapRenderer.reset();
         });

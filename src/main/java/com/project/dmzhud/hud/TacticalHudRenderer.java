@@ -5,546 +5,821 @@ import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.font.TextRenderer;
 import net.minecraft.client.gui.DrawContext;
 import net.minecraft.client.gui.PlayerSkinDrawer;
-import net.minecraft.client.network.AbstractClientPlayerEntity;
 import net.minecraft.client.network.ClientPlayerEntity;
+import net.minecraft.client.util.SkinTextures;
 import net.minecraft.client.util.math.MatrixStack;
 import net.minecraft.component.DataComponentTypes;
 import net.minecraft.component.type.NbtComponent;
+import net.minecraft.entity.EquipmentSlot;
 import net.minecraft.item.ItemStack;
+import net.minecraft.item.Items;
 import net.minecraft.nbt.NbtCompound;
-import net.minecraft.scoreboard.ReadableScoreboardScore;
-import net.minecraft.scoreboard.ScoreHolder;
-import net.minecraft.scoreboard.Scoreboard;
-import net.minecraft.scoreboard.ScoreboardObjective;
 import net.minecraft.util.Formatting;
 import net.minecraft.util.math.MathHelper;
 import net.minecraft.util.math.RotationAxis;
 
-import java.util.List;
 import java.util.Locale;
 
 public final class TacticalHudRenderer {
+    private static final int MINIMAP_SIZE = 88;
+    private static final int CARD_W = 156;
+    private static final int CARD_H = 42;
+    private static final int GEAR_SLOT_W = 24;
+    private static final int GEAR_SLOT_H = 30;
+    private static final int GEAR_SLOT_GAP = 3;
 
-    private static final int NEON_GREEN = 0xFF2EFF7A;
-    private static final int NEON_GREEN_DIM = 0x991CD462;
-    private static final int PLATE_CYAN = 0xFF3CD6FF;
-    private static final int PLATE_BG = 0x9916232B;
-    private static final int PANEL_DARK = 0xB8090C0E;
-    private static final int PANEL_BORDER = 0x88323B40;
-    private static final int TEXT_MUTED = 0xFF9EAAB0;
-
-    private static final String[] CARDINAL_LABELS = {"S", "SW", "W", "NW", "N", "NE", "E", "SE"};
     private static final float[] CARDINAL_YAWS = {0f, 45f, 90f, 135f, 180f, -135f, -90f, -45f};
+    private static final String[] CARDINAL_LABELS = {"S", "SW", "W", "NW", "N", "NE", "E", "SE"};
+
+    private static final String[] AMMO_KEYS = {
+            "GunCurrentAmmoCount", "CurrentAmmo", "ammoCount", "ammo", "Ammo", "Bullets", "bullets", "mag"
+    };
+
+    private static final int COL_BG = 0xB8070B0D;
+    private static final int COL_BORDER = 0x80263338;
+    private static final int COL_ACCENT = 0xFF2EFF7A;
+    private static final int COL_DMZ_LIME = 0xFFA6F028;
+    private static final int COL_CYAN = 0xFF27B2FF;
+    private static final int COL_GOLD = 0xFFFFC826;
+    private static final int COL_AMBER = 0xFFFF9900;
+    private static final int COL_BLUE = 0xFF3A7EFF;
+    private static final int COL_PURPLE = 0xFF9B5CFF;
+    private static final int COL_LIGHT_PURPLE = 0xFFC084FC;
+    private static final int COL_RED = 0xFFFF3636;
+    private static final int COL_EMPTY_ICON = 0x7762737D;
+    private static final int COL_HP_TRAIL = 0xBBFF4D4D;
 
     private TacticalHudRenderer() {}
 
     public static void render(DrawContext context, float tickDelta) {
         MinecraftClient client = MinecraftClient.getInstance();
-        if (client == null || client.player == null || client.world == null || client.options.hudHidden) {
-            return;
-        }
+        if (client == null || client.player == null || client.world == null) return;
+        if (client.options.hudHidden) return;
 
-        int sw = context.getScaledWindowWidth();
-        int sh = context.getScaledWindowHeight();
         ClientPlayerEntity player = client.player;
         TextRenderer tr = client.textRenderer;
-        long now = System.currentTimeMillis();
+        int sw = context.getScaledWindowWidth();
+        int sh = context.getScaledWindowHeight();
 
         RenderSystem.enableBlend();
         RenderSystem.defaultBlendFunc();
+        RenderSystem.setShaderColor(1.0f, 1.0f, 1.0f, 1.0f);
 
-        // 1. Subtle screen damage & downed vignettes
-        renderVignettes(context, sw, sh, now);
+        renderDamageVignette(context, sw, sh);
+        MinimapRenderer.render(context, client, 10, 10, MINIMAP_SIZE, tickDelta);
+        renderCompass(context, tr, player, sw / 2, 10, tickDelta);
 
-        // 2. Top-left: Minimap (map only + Luck dots) + compact stealth bars below it
-        int mapSize = 72;
-        MinimapRenderer.render(context, client, 10, 10, mapSize, tickDelta);
-        renderStealthMicroPanel(context, tr, client, player, 10, 10 + mapSize + 6, mapSize);
+        int cardX = 10;
+        int cardY = sh - CARD_H - 10;
+        renderOperatorPanel(context, tr, player, cardX, cardY);
+        renderGearStrip(context, tr, player, cardX + CARD_W + 6, cardY + CARD_H - GEAR_SLOT_H);
 
-        // 3. Top-center: Tactical compass
-        renderCompass(context, tr, player, sw, 8, tickDelta);
+        renderWeaponPanel(context, tr, player, sw - 10, sh - 10);
+        renderDirectionalDamageArcs(context, player, sw / 2.0f, sh / 2.0f);
+        renderHitmarker(context, sw / 2, sh / 2);
+        renderStatusBanner(context, tr, sw / 2, sh / 2);
 
-        // 4. Top-right: Circular-style Field Upgrade [X] badge (adapted from ref HUD)
-        renderFieldUpgradeBadge(context, tr, player, sw - 40, 12);
-
-        // 5. Bottom-left: MW2/DMZ Operator Card (player head, cash, 3 cyan plates, white HP, [G] plate slot)
-        renderOperatorPanel(context, tr, client, player, 10, sh - 46);
-
-        // 6. Bottom-right: MW2/DMZ Ammo Corner-Bracket Block + Weapon Card + [Q]/[E] slots
-        renderWeaponAndAmmoPanel(context, tr, player, sw, sh);
-
-        // 7. Center: Directional Damage Indicators + Razor-Sharp Hitmarkers
-        float cx = sw * 0.5f;
-        float cy = sh * 0.5f;
-        renderDirectionalDamageArcs(context, player, cx, cy, tickDelta, now);
-        renderHitmarker(context, cx, cy, now);
-
-        // 8. Downed alert tag
-        if (CombatTracker.isDowned()) {
-            float pulse = 0.55f + 0.45f * (float) Math.sin(now * 0.012);
-            int a = Math.round(pulse * 255.0f);
-            String label = "DOWNED";
-            int lw = tr.getWidth(label);
-            int bx = Math.round(cx - lw * 0.5f) - 8;
-            int by = Math.round(cy + 34);
-            context.fill(bx, by, bx + lw + 16, by + 13, (Math.round(pulse * 150.0f) << 24) | 0x3A0505);
-            context.drawText(tr, label, bx + 8, by + 3, (a << 24) | 0xFF3B30, true);
-        }
+        RenderSystem.setShaderColor(1.0f, 1.0f, 1.0f, 1.0f);
     }
 
-    private static void renderVignettes(DrawContext context, int sw, int sh, long now) {
-        long sinceDmg = now - CombatTracker.getRecentDamageFlashMs();
-        if (sinceDmg >= 0 && sinceDmg < 380L) {
-            float alpha = (1.0f - sinceDmg / 380.0f) * 0.36f;
-            drawEdgeVignette(context, sw, sh, Math.round(alpha * 255.0f), 0xB80000);
-        } else if (CombatTracker.isDowned()) {
-            float pulse = 0.20f + 0.16f * (float) Math.sin(now * 0.008);
-            drawEdgeVignette(context, sw, sh, Math.round(pulse * 255.0f), 0x8F0000);
-        }
+    private static void renderDamageVignette(DrawContext context, int sw, int sh) {
+        long elapsed = System.currentTimeMillis() - CombatTracker.getRecentDamageFlashMs();
+        if (elapsed < 0 || elapsed >= 420L) return;
+        float alpha = (1.0f - elapsed / 420.0f) * 0.42f;
+        int col = (Math.round(alpha * 255.0f) << 24) | 0xCC1111;
+        int edge = Math.max(12, Math.min(sw, sh) / 14);
+        context.fill(0, 0, sw, edge, col);
+        context.fill(0, sh - edge, sw, sh, col);
+        context.fill(0, edge, edge, sh - edge, col);
+        context.fill(sw - edge, edge, sw, sh - edge, col);
     }
 
-    private static void drawEdgeVignette(DrawContext context, int sw, int sh, int alpha, int rgb) {
-        int band = 18;
-        int outer = (alpha << 24) | rgb;
-        int inner = ((alpha / 3) << 24) | rgb;
-        context.fillGradient(0, 0, sw, band, outer, inner & 0x00FFFFFF);
-        context.fillGradient(0, sh - band, sw, sh, inner & 0x00FFFFFF, outer);
-        context.fill(0, 0, 5, sh, inner);
-        context.fill(sw - 5, 0, sw, sh, inner);
-    }
+    private static void renderCompass(DrawContext context, TextRenderer tr, ClientPlayerEntity player, int cx, int y, float tickDelta) {
+        int barW = 196;
+        int barH = 14;
+        int x = cx - barW / 2;
 
-    private static void renderCompass(DrawContext context, TextRenderer tr, ClientPlayerEntity player,
-                                      int sw, int y, float tickDelta) {
-        int width = Math.min(200, Math.max(130, sw - 210));
-        int height = 14;
-        int x = (sw - width) / 2;
-        int midX = sw / 2;
+        context.fill(x, y, x + barW, y + barH, COL_BG);
+        context.fill(x, y + barH - 1, x + barW, y + barH, COL_BORDER);
 
         float yaw = player.getYaw(tickDelta);
-        float pxPerDeg = width / 120.0f;
+        int heading = Math.round(((yaw + 180.0f) % 360.0f + 360.0f) % 360.0f) % 360;
+        float pxPerDeg = barW / 120.0f;
 
-        context.fill(x, y, x + width, y + height, PANEL_DARK);
-        context.fill(x, y + height, x + width, y + height + 1, 0x552EFF7A);
-
-        context.enableScissor(x + 2, y, x + width - 2, y + height);
+        context.enableScissor(x + 2, y, x + barW - 2, y + barH);
         try {
-            // Minor 15-degree tick marks
-            for (int deg = -180; deg < 180; deg += 15) {
+            for (int deg = -180; deg <= 180; deg += 15) {
                 float diff = MathHelper.wrapDegrees(deg - yaw);
                 if (Math.abs(diff) > 65.0f) continue;
-                int tx = Math.round(midX + diff * pxPerDeg);
-                context.fill(tx, y + 1, tx + 1, y + (deg % 45 == 0 ? 5 : 3), 0x88CFD8DC);
+                int tx = Math.round(cx + diff * pxPerDeg);
+                context.fill(tx, y + barH - 4, tx + 1, y + barH - 1, 0x668AA0A8);
             }
-
-            // Cardinal labels
-            for (int i = 0; i < CARDINAL_LABELS.length; i++) {
+            for (int i = 0; i < CARDINAL_YAWS.length; i++) {
                 float diff = MathHelper.wrapDegrees(CARDINAL_YAWS[i] - yaw);
                 if (Math.abs(diff) > 65.0f) continue;
+                int tx = Math.round(cx + diff * pxPerDeg);
                 String lbl = CARDINAL_LABELS[i];
-                int tx = Math.round(midX + diff * pxPerDeg) - tr.getWidth(lbl) / 2;
-                int col = lbl.length() == 1 ? 0xFFFFFFFF : TEXT_MUTED;
-                if ("N".equals(lbl)) col = NEON_GREEN;
-                context.drawText(tr, lbl, tx, y + 5, col, false);
+                int lw = tr.getWidth(lbl);
+                int col = lbl.equals("N") ? COL_ACCENT : 0xFFE6EEF2;
+                context.drawText(tr, lbl, tx - lw / 2, y + 3, col, false);
             }
         } finally {
             context.disableScissor();
         }
 
-        // Center notch + heading readout (0=N, 90=E, 180=S, 270=W)
-        context.fill(midX, y - 1, midX + 1, y + height + 1, NEON_GREEN);
-        int heading = Math.round(((yaw + 180.0f) % 360.0f + 360.0f) % 360.0f) % 360;
-        String degText = String.format(Locale.ROOT, "%03d°", heading);
-        int dw = tr.getWidth(degText);
-        context.fill(midX - dw / 2 - 3, y + height + 1, midX + dw / 2 + 4, y + height + 11, 0xA8090C0E);
-        context.drawText(tr, degText, midX - dw / 2 + 1, y + height + 2, 0xFFE6ECEF, false);
+        context.fill(cx - 1, y, cx + 1, y + 3, COL_ACCENT);
+        String hStr = String.format(Locale.ROOT, "%03d", heading);
+        int hw = tr.getWidth(hStr);
+        context.fill(cx - hw / 2 - 4, y + barH + 1, cx + hw / 2 + 4, y + barH + 11, COL_BG);
+        context.drawText(tr, hStr, cx - hw / 2, y + barH + 2, COL_ACCENT, false);
     }
 
-    private static void renderStealthMicroPanel(DrawContext context, TextRenderer tr, MinecraftClient client,
-                                                ClientPlayerEntity player, int x, int y, int w) {
-        context.fill(x, y, x + w, y + 18, 0x99090C0E);
-        context.fill(x, y, x + 2, y + 18, NEON_GREEN_DIM);
+    // --- DMZ BOTTOM-LEFT SINGLE OPERATOR CARD ---
+    private static void renderOperatorPanel(DrawContext context, TextRenderer tr, ClientPlayerEntity player, int x, int y) {
+        int armorType = CombatTracker.getArmorType();
+        int accentCol = armorType > 0 ? getVestPrimaryColor(armorType) : COL_ACCENT;
 
+        // Horizontal fade backdrop matching DMZ operator strips (dense left, sleek fade right)
+        int slices = 20;
+        for (int i = 0; i < slices; i++) {
+            int sx0 = x + (CARD_W * i) / slices;
+            int sx1 = x + (CARD_W * (i + 1)) / slices;
+            float t = i / (float) (slices - 1);
+            int alpha = Math.round(MathHelper.lerp(t, 210.0f, 88.0f));
+            context.fill(sx0, y, sx1, y + CARD_H, (alpha << 24) | 0x070B0E);
+        }
+
+        // Left vest-colored rail & subtle top/bottom hairlines
+        context.fill(x, y, x + 2, y + CARD_H, accentCol);
+        context.fill(x + 2, y, x + CARD_W, y + 1, 0x662B3A42);
+        context.fill(x + 2, y + CARD_H - 1, x + CARD_W, y + CARD_H, 0x881A252B);
+
+        // Tempered subtle left-side warm sheen
+        if (armorType == 7) {
+            context.fill(x + 2, y + 1, x + 48, y + CARD_H - 1, 0x18FFA800);
+        }
+
+        // Player portrait (26x26)
+        int px = x + 5;
+        int py = y + 6;
+        context.fill(px - 1, py - 1, px + 27, py + 27, 0xDD030608);
+        SkinTextures skin = player.getSkinTextures();
+        if (skin != null) {
+            PlayerSkinDrawer.draw(context, skin, px, py, 26);
+        } else {
+            context.fill(px, py, px + 26, py + 26, 0xFF1A2226);
+        }
+
+        // Corner accent ticks on portrait frame
+        context.fill(px - 1, py - 1, px + 4, py, accentCol);
+        context.fill(px - 1, py - 1, px, py + 4, accentCol);
+
+        // Self-Revive circular '+' badge overlapping portrait bottom-right (matches DMZ ON1C badge)
+        drawSelfReviveBadge(context, px + 19, py + 19, hasSelfRevive(player), CombatTracker.isDowned());
+
+        // Stealth / noise micro-bar cleanly tucked below portrait
         float noise = CombatTracker.getNoiseLevel(player);
-        float light = client.world.getLightLevel(player.getBlockPos()) / 15.0f;
+        int nx = px;
+        int ny = py + 29;
+        int nw = 26;
+        context.fill(nx, ny, nx + nw, ny + 2, 0xCC0E1519);
+        int nFill = Math.round(nw * noise);
+        int nCol = noise > 0.72f ? COL_RED : (noise > 0.42f ? COL_GOLD : COL_ACCENT);
+        if (nFill > 0) context.fill(nx, ny, nx + nFill, ny + 2, nCol);
 
-        drawMiniBar(context, tr, "N", x + 5, y + 3, w - 18, noise, noise > 0.65f ? 0xFFFFB74D : NEON_GREEN);
-        drawMiniBar(context, tr, "L", x + 5, y + 11, w - 18, light, light > 0.7f ? 0xFFFFD54F : 0xFF81D4FA);
-    }
+        // Right content area
+        int rx = x + 36;
+        int rEnd = x + CARD_W - 6;
 
-    private static void drawMiniBar(DrawContext context, TextRenderer tr, String label, int x, int y,
-                                    int barW, float fill, int color) {
-        context.drawText(tr, label, x, y - 1, TEXT_MUTED, false);
-        int bx = x + 9;
-        context.fill(bx, y + 1, bx + barW, y + 4, 0x661C2428);
-        int fw = Math.round(barW * MathHelper.clamp(fill, 0.0f, 1.0f));
-        if (fw > 0) context.fill(bx, y + 1, bx + fw, y + 4, color);
-    }
+        // Row 1: Lime squad '1' badge + Name + Vest tag (or pulsing REGEN badge)
+        drawRoundedBadgeOne(context, rx, y + 6, COL_DMZ_LIME, 0xFF0A1205);
 
-    private static void renderFieldUpgradeBadge(DrawContext context, TextRenderer tr, ClientPlayerEntity player,
-                                                int x, int y) {
-        int s = 26;
-        // Circular-beveled gold ring (no Twitch/watermark!)
-        context.fill(x + 2, y, x + s - 2, y + s, PANEL_DARK);
-        context.fill(x, y + 2, x + s, y + s - 2, PANEL_DARK);
-        context.fill(x + 2, y, x + s - 2, y + 1, 0xFFE5A92E);
-        context.fill(x + 2, y + s - 1, x + s - 2, y + s, 0xFFE5A92E);
-        context.fill(x, y + 2, x + 1, y + s - 2, 0xFFE5A92E);
-        context.fill(x + s - 1, y + 2, x + s, y + s - 2, 0xFFE5A92E);
-
-        ItemStack fieldItem = player.getInventory().getStack(8);
-        if (!fieldItem.isEmpty()) {
-            context.drawItem(fieldItem, x + 5, y + 5);
+        String tagStr;
+        int tagColor;
+        if (CombatTracker.isGelRegenActive()) {
+            float pulse = 0.60f + 0.40f * (float) Math.sin(System.currentTimeMillis() * 0.009);
+            tagStr = "▲ REGEN";
+            tagColor = (Math.round(pulse * 255.0f) << 24) | 0x2EFF7A;
         } else {
-            // Minimal crate icon placeholder when slot 8 is empty
-            context.fill(x + 7, y + 10, x + s - 7, y + s - 7, 0xCCDCE2E6);
-            context.fill(x + 11, y + 7, x + s - 11, y + 10, 0xCC9EAAB0);
+            tagStr = CombatTracker.getVestLabel();
+            tagColor = armorType > 0 ? getVestPrimaryColor(armorType) : 0xFF7D8C93;
         }
+        int tagW = tr.getWidth(tagStr);
+        context.drawText(tr, tagStr, rEnd - tagW, y + 7, tagColor, true);
 
-        drawKeyCap(context, tr, "X", x + s / 2, y + s + 2);
-    }
+        int nameX = rx + 12;
+        int maxNameW = Math.max(24, (rEnd - tagW - 5) - nameX);
+        String name = trimToWidth(tr, player.getName().getString(), maxNameW);
+        context.drawText(tr, name, nameX, y + 7, 0xFFFFFFFF, true);
 
-    private static void renderOperatorPanel(DrawContext context, TextRenderer tr, MinecraftClient client,
-                                            ClientPlayerEntity player, int x, int y) {
-        int cardW = 128;
-        int cardH = 36;
+        // Row 2: Mini vest icon + DMZ layered segmented armor plate bar
+        drawMiniVestIcon(context, rx, y + 18, armorType, armorType > 0 ? getVestPrimaryColor(armorType) : COL_EMPTY_ICON);
+        int barX = rx + 12;
+        int barW = rEnd - barX;
+        renderArmorPlateRow(context, barX, y + 19, barW, 7);
 
-        // Air bar only when submerged
-        if (player.getAir() < player.getMaxAir()) {
-            float airPct = MathHelper.clamp(player.getAir() / (float) player.getMaxAir(), 0.0f, 1.0f);
-            context.fill(x, y - 6, x + cardW, y - 3, 0x990A0F14);
-            context.fill(x, y - 6, x + Math.round(cardW * airPct), y - 3, 0xFF4FC3F7);
-        }
-
-        // Translucent gradient backing (adapted from DMZ squad plate)
-        context.fill(x, y, x + cardW, y + cardH, PANEL_DARK);
-        context.fill(x, y, x + 2, y + cardH, NEON_GREEN);
-
-        // Player head portrait (replaces human face in ref HUD)
-        int headX = x + 6;
-        int headY = y + 7;
-        context.fill(headX - 1, headY - 1, headX + 23, headY + 23, 0xAA1F292E);
-        if (player instanceof AbstractClientPlayerEntity acpe && acpe.getSkinTextures() != null && acpe.getSkinTextures().texture() != null) {
-            PlayerSkinDrawer.draw(context, acpe.getSkinTextures().texture(), headX, headY, 22);
-        } else {
-            context.fill(headX, headY, headX + 22, headY + 22, 0xFF28343A);
-        }
-
-        // Index badge '1' + username + cash
-        int bx = x + 33;
-        context.fill(bx, y + 6, bx + 9, y + 15, NEON_GREEN);
-        context.drawText(tr, "1", bx + 2, y + 7, 0xFF0A0D0E, false);
-
-        String name = player.getName().getString();
-        if (name.length() > 10) name = name.substring(0, 10);
-        context.drawText(tr, name, bx + 12, y + 7, 0xFFFFFFFF, true);
-
-        int cash = readScoreboardValue(player, "dmz_cash", "cash", "money", "balance");
-        String cashStr = "$" + cash;
-        context.drawText(tr, cashStr, x + cardW - tr.getWidth(cashStr) - 5, y + 7, 0xFFB8FFC9, false);
-
-        // 3 Segmented Cyan Armor Plate Bars (absorption first, vanilla armor fallback)
-        int barsX = bx;
-        int barsW = cardW - 38;
-        float maxAbs = Math.max(12.0f, player.getMaxAbsorption());
-        float plateVal = player.getAbsorptionAmount() > 0.0f
-                ? player.getAbsorptionAmount()
-                : (player.getArmor() / 20.0f) * maxAbs;
-        float plateTrail = CombatTracker.getTrailingArmor();
-        float segCap = maxAbs / 3.0f;
-        int segGap = 2;
-        int segW = (barsW - segGap * 2) / 3;
-
-        for (int i = 0; i < 3; i++) {
-            int sx = barsX + i * (segW + segGap);
-            float segFill = MathHelper.clamp((plateVal - i * segCap) / segCap, 0.0f, 1.0f);
-            float segTrail = MathHelper.clamp((plateTrail - i * segCap) / segCap, 0.0f, 1.0f);
-            context.fill(sx, y + 19, sx + segW, y + 23, PLATE_BG);
-            if (segTrail > segFill) {
-                context.fill(sx, y + 19, sx + Math.round(segW * segTrail), y + 23, 0xAAFFFFFF);
-            }
-            if (segFill > 0.0f) {
-                context.fill(sx, y + 19, sx + Math.round(segW * segFill), y + 23, PLATE_CYAN);
-            }
-        }
-
-        // Crisp White Health Bar + Trailing Drain + End Cap
+        // Row 3: Medical cross icon + DMZ crisp white health bar w/ crimson damage trail
         float maxHp = Math.max(1.0f, player.getMaxHealth());
-        float hpPct = MathHelper.clamp(player.getHealth() / maxHp, 0.0f, 1.0f);
-        float trailPct = MathHelper.clamp(CombatTracker.getTrailingHealth() / maxHp, 0.0f, 1.0f);
-        int hpColor = hpPct < 0.30f ? 0xFFFF453A : (hpPct < 0.55f ? 0xFFFFC145 : 0xFFF4F7F8);
+        float curHp = MathHelper.clamp(player.getHealth(), 0.0f, maxHp);
+        float trailHp = MathHelper.clamp(CombatTracker.getTrailingHealth(), curHp, maxHp);
+        boolean lowHp = (curHp / maxHp <= 0.30f);
+        float hpPulse = lowHp ? (0.68f + 0.32f * (float) Math.sin(System.currentTimeMillis() * 0.012)) : 1.0f;
 
-        context.fill(barsX, y + 25, barsX + barsW, y + 30, 0x881B1F22);
-        if (trailPct > hpPct) {
-            context.fill(barsX, y + 25, barsX + Math.round(barsW * trailPct), y + 30, 0xAAFF453A);
-        }
-        if (hpPct > 0.0f) {
-            context.fill(barsX, y + 25, barsX + Math.round(barsW * hpPct), y + 30, hpColor);
-        }
-        context.fill(barsX + barsW, y + 24, barsX + barsW + 1, y + 31, 0xCCFFFFFF);
+        drawMedCrossIcon(context, rx + 1, y + 29, lowHp ? modulateRgb(COL_RED, hpPulse) : 0xFFDCE6EC);
 
-        // Compact [G] Armor Plate Reserve Box beside operator card
-        int slotX = x + cardW + 6;
-        int slotY = y + 8;
-        int plateCount = readPlateCount(player);
-        context.fill(slotX, slotY, slotX + 20, slotY + 20, PANEL_DARK);
-        context.fill(slotX, slotY, slotX + 20, slotY + 1, PANEL_BORDER);
-        // Simple vest/plate icon
-        context.fill(slotX + 6, slotY + 5, slotX + 14, slotY + 14, 0xFFE6EEF2);
-        context.fill(slotX + 8, slotY + 3, slotX + 12, slotY + 5, 0xFFE6EEF2);
-        String pStr = String.valueOf(plateCount);
-        context.drawText(tr, pStr, slotX + 19 - tr.getWidth(pStr), slotY + 12, 0xFFFFFFFF, true);
-        drawKeyCap(context, tr, "G", slotX + 10, slotY + 22);
+        int hpY = y + 30;
+        int hpH = 5;
+        context.fill(barX - 1, hpY - 1, barX + barW + 1, hpY + hpH + 1, 0xAA040709);
+        context.fill(barX, hpY, barX + barW, hpY + hpH, 0xC810161B);
+
+        int trailW = Math.round(barW * (trailHp / maxHp));
+        int fillW = Math.round(barW * (curHp / maxHp));
+        if (trailW > fillW) {
+            context.fill(barX + fillW, hpY, barX + trailW, hpY + hpH, COL_HP_TRAIL);
+        }
+        if (fillW > 0) {
+            int hpBody = lowHp ? modulateRgb(COL_RED, hpPulse) : 0xFFF2F5F7;
+            int hpShade = lowHp ? modulateRgb(0xFFB51818, hpPulse) : 0xFFD0D8DC;
+            context.fill(barX, hpY, barX + fillW, hpY + hpH, hpBody);
+            context.fill(barX, hpY + hpH - 1, barX + fillW, hpY + hpH, hpShade);
+        }
     }
 
-    private static void renderWeaponAndAmmoPanel(DrawContext context, TextRenderer tr, ClientPlayerEntity player,
-                                                 int sw, int sh) {
+    private static void renderArmorPlateRow(DrawContext context, int x, int y, int totalW, int h) {
+        int maxPlates = CombatTracker.getMaxPlates();
+        int armorType = CombatTracker.getArmorType();
+        if (maxPlates <= 0 || armorType <= 0) {
+            // Subtle empty recessed rail when wearing no vest
+            context.fill(x - 1, y - 1, x + totalW + 1, y + h + 1, 0x8804070A);
+            context.fill(x, y, x + totalW, y + h, 0x9912191E);
+            context.fill(x, y, x + totalW, y + 1, 0x22FFFFFF);
+            return;
+        }
+
+        int gap = 2;
+        int usableW = totalW - gap * (maxPlates - 1);
+        float totalCap = Math.max(1.0f, CombatTracker.getArmorMaxHp());
+        float remHp = CombatTracker.getArmorHp();
+        float remTrail = CombatTracker.getTrailingArmor();
+        boolean isTempered = CombatTracker.isTempered();
+        boolean is35 = CombatTracker.isThreePointFive();
+        boolean gelPulse = CombatTracker.isGelRegenActive();
+        long now = System.currentTimeMillis();
+        float pulse = gelPulse ? (0.76f + 0.24f * (float) Math.sin(now * 0.01)) : 1.0f;
+
+        int curX = x;
+        for (int i = 0; i < maxPlates; i++) {
+            float slotCap = CombatTracker.getSlotCapacity(i);
+            int slotW = (i == maxPlates - 1)
+                    ? (x + totalW - curX)
+                    : Math.round(usableW * (slotCap / totalCap));
+
+            boolean reinforcedGold = isTempered || (is35 && i == 2);
+
+            // Recessed plate frame + hollow backing
+            context.fill(curX - 1, y - 1, curX + slotW + 1, y + h + 1, 0xCC04070A);
+            context.fill(curX, y, curX + slotW, y + h, 0xBA0C1319);
+            context.fill(curX, y, curX + slotW, y + 1, 0x22FFFFFF);
+
+            float slotTrail = MathHelper.clamp(remTrail, 0.0f, slotCap);
+            float slotHp = MathHelper.clamp(remHp, 0.0f, slotCap);
+            remTrail -= slotTrail;
+            remHp -= slotHp;
+
+            int trailW = Math.round(slotW * (slotTrail / slotCap));
+            int fillW = Math.round(slotW * (slotHp / slotCap));
+
+            if (trailW > fillW) {
+                context.fill(curX + fillW, y, curX + trailW, y + h, 0xC8FFFFFF);
+            }
+
+            if (fillW > 0) {
+                if (reinforcedGold) {
+                    // Glowing DMZ Tempered plate styling (matches ON1C sample screenshot)
+                    context.fill(curX - 1, y - 1, curX + fillW + 1, y + h + 1, 0x44FFA800);
+                    context.fill(curX, y, curX + fillW, y + h, COL_AMBER);
+                    if (h >= 5) {
+                        context.fill(curX, y + 1, curX + fillW, y + h - 1, COL_GOLD);
+                    }
+                    context.fill(curX, y + 1, curX + fillW, y + 2, 0xFFFFF3B0);
+                    context.fill(curX, y + h - 1, curX + fillW, y + h, 0xFFB85E00);
+                } else {
+                    int base = getVestPrimaryColor(armorType);
+                    int body = gelPulse ? modulateRgb(base, pulse) : base;
+                    int topSheen = lerpColor(body, 0xFFFFFFFF, 0.50f);
+                    int botShade = modulateRgb(body, 0.65f);
+
+                    context.fill(curX, y, curX + fillW, y + h, body);
+                    context.fill(curX, y, curX + fillW, y + 1, topSheen);
+                    context.fill(curX, y + h - 1, curX + fillW, y + h, botShade);
+
+                    // Subtle moving bio-gel shimmer on the actively regenerating plate
+                    if (gelPulse && slotHp < slotCap && fillW >= 4) {
+                        float sweep = (now % 900L) / 900.0f;
+                        int sx = curX + Math.round(sweep * (fillW - 3));
+                        context.fill(sx, y, sx + 3, y + h, 0x88E8FFF2);
+                    }
+                }
+            }
+
+            curX += slotW + gap;
+        }
+    }
+
+    // --- DMZ BOTTOM-LEFT EQUIPMENT STRIP: [HELMET | VEST | BOOTS | PLATES] ---
+    private static void renderGearStrip(DrawContext context, TextRenderer tr, ClientPlayerEntity player, int startX, int y) {
+        int slotCount = 4;
+        int totalW = slotCount * GEAR_SLOT_W + (slotCount - 1) * GEAR_SLOT_GAP;
+
+        // Subtle backing under the whole gear row
+        context.fill(startX - 2, y - 2, startX + totalW + 2, y + GEAR_SLOT_H + 2, 0x7A060A0D);
+
+        // Slot 0: HELMET (replaces gas mask, synced to combatcore.sk)
+        int s0x = startX;
+        renderEquipSlot(
+                context, player, EquipmentSlot.HEAD, s0x, y,
+                CombatTracker.getHelmetTier(), CombatTracker.getHelmetDurPct(), true
+        );
+
+        // Slot 1: VEST (matches combatcore.sk 8-vest matrix)
+        int s1x = startX + (GEAR_SLOT_W + GEAR_SLOT_GAP);
+        renderVestSlot(context, s1x, y);
+
+        // Slot 2: BOOTS (replaces parachute, synced to combatcore.sk)
+        int s2x = startX + 2 * (GEAR_SLOT_W + GEAR_SLOT_GAP);
+        renderEquipSlot(
+                context, player, EquipmentSlot.FEET, s2x, y,
+                CombatTracker.getBootsTier(), CombatTracker.getBootsDurPct(), false
+        );
+
+        // Slot 3: RESERVE PLATES
+        int s3x = startX + 3 * (GEAR_SLOT_W + GEAR_SLOT_GAP);
+        renderPlateReserveSlot(context, tr, player, s3x, y);
+
+        // Restore GL state after drawItem() calls
+        RenderSystem.enableBlend();
+        RenderSystem.defaultBlendFunc();
+        RenderSystem.setShaderColor(1.0f, 1.0f, 1.0f, 1.0f);
+    }
+
+    private static void renderEquipSlot(DrawContext context, ClientPlayerEntity player, EquipmentSlot slot,
+                                        int sx, int sy, int tier, int durPct, boolean isHelmet) {
+        boolean equipped = tier > 0;
+        int tierCol = equipped ? getGearTierColor(tier) : COL_EMPTY_ICON;
+
+        context.fill(sx, sy, sx + GEAR_SLOT_W, sy + GEAR_SLOT_H, 0xBB070C10);
+        context.fill(sx, sy, sx + GEAR_SLOT_W, sy + 1, equipped ? tierCol : 0x552A3942);
+        context.fill(sx, sy + GEAR_SLOT_H - 1, sx + GEAR_SLOT_W, sy + GEAR_SLOT_H, 0x771E2A30);
+
+        if (equipped) {
+            ItemStack stack = player.getEquippedStack(slot);
+            if (stack != null && !stack.isEmpty()) {
+                // 16x16 item centered above the durability bar
+                context.drawItem(stack, sx + 4, sy + 4);
+            } else if (isHelmet) {
+                drawEmptyHelmetIcon(context, sx + 6, sy + 8, tierCol);
+            } else {
+                drawEmptyBootsIcon(context, sx + 6, sy + 8, tierCol);
+            }
+
+            if (durPct >= 0) {
+                int barX = sx + 3;
+                int barY = sy + GEAR_SLOT_H - 5;
+                int barW = GEAR_SLOT_W - 6;
+                context.fill(barX, barY, barX + barW, barY + 2, 0xCC0D1418);
+                int fillW = Math.round(barW * (durPct / 100.0f));
+                int dCol = durPct <= 25 ? COL_RED : (durPct <= 55 ? COL_GOLD : COL_ACCENT);
+                if (fillW > 0) context.fill(barX, barY, barX + fillW, barY + 2, dCol);
+            }
+        } else {
+            if (isHelmet) {
+                drawEmptyHelmetIcon(context, sx + 6, sy + 9, COL_EMPTY_ICON);
+            } else {
+                drawEmptyBootsIcon(context, sx + 6, sy + 9, COL_EMPTY_ICON);
+            }
+        }
+    }
+
+    private static void renderVestSlot(DrawContext context, int sx, int sy) {
+        int armType = CombatTracker.getArmorType();
+        boolean hasVest = armType > 0;
+        int vestCol = hasVest ? getVestPrimaryColor(armType) : COL_EMPTY_ICON;
+
+        context.fill(sx, sy, sx + GEAR_SLOT_W, sy + GEAR_SLOT_H, 0xBB070C10);
+        if (armType == 7) {
+            context.fill(sx, sy, sx + GEAR_SLOT_W, sy + GEAR_SLOT_H, 0x1AFFA800);
+        }
+        context.fill(sx, sy, sx + GEAR_SLOT_W, sy + 1, hasVest ? vestCol : 0x552A3942);
+        context.fill(sx, sy + GEAR_SLOT_H - 1, sx + GEAR_SLOT_W, sy + GEAR_SLOT_H, 0x771E2A30);
+
+        drawLargeVestIcon(context, sx + 6, sy + 6, armType, vestCol);
+
+        if (hasVest) {
+            float maxHp = Math.max(1.0f, CombatTracker.getArmorMaxHp());
+            float pct = MathHelper.clamp(CombatTracker.getArmorHp() / maxHp, 0.0f, 1.0f);
+            int barX = sx + 3;
+            int barY = sy + GEAR_SLOT_H - 5;
+            int barW = GEAR_SLOT_W - 6;
+            context.fill(barX, barY, barX + barW, barY + 2, 0xCC0D1418);
+            int fillW = Math.round(barW * pct);
+            if (fillW > 0) context.fill(barX, barY, barX + fillW, barY + 2, vestCol);
+        }
+    }
+
+    private static void renderPlateReserveSlot(DrawContext context, TextRenderer tr, ClientPlayerEntity player, int sx, int sy) {
+        int plates = countPlates(player);
+        boolean hasAny = plates > 0;
+        int col = hasAny ? COL_CYAN : COL_EMPTY_ICON;
+
+        context.fill(sx, sy, sx + GEAR_SLOT_W, sy + GEAR_SLOT_H, 0xBB070C10);
+        context.fill(sx, sy, sx + GEAR_SLOT_W, sy + 1, hasAny ? COL_CYAN : 0x552A3942);
+        context.fill(sx, sy + GEAR_SLOT_H - 1, sx + GEAR_SLOT_W, sy + GEAR_SLOT_H, 0x771E2A30);
+
+        drawPlateStackIcon(context, sx + 6, sy + 4, col);
+
+        String cnt = String.valueOf(plates);
+        int cw = tr.getWidth(cnt);
+        context.drawText(tr, cnt, sx + (GEAR_SLOT_W - cw) / 2, sy + 18, hasAny ? 0xFFFFFFFF : 0xFF6B7C86, true);
+    }
+
+    // --- BOTTOM-RIGHT WEAPON & AMMO PANEL (clean, no duplicate plate label, no field upgrade) ---
+    private static void renderWeaponPanel(DrawContext context, TextRenderer tr, ClientPlayerEntity player, int rightX, int bottomY) {
+        int panelW = 120;
+        int panelH = 34;
+        int x = rightX - panelW;
+        int y = bottomY - panelH;
+
+        context.fill(x, y, x + panelW, y + panelH, COL_BG);
+        context.fill(x + panelW - 2, y, x + panelW, y + panelH, COL_CYAN);
+        context.fill(x, y, x + panelW, y + 1, COL_BORDER);
+        context.fill(x, y + panelH - 1, x + panelW, y + panelH, COL_BORDER);
+
         ItemStack main = player.getMainHandStack();
-        ItemStack off = player.getOffHandStack();
+        String itemName = main.isEmpty() ? "UNARMED" : safeStrip(main.getName().getString());
+        itemName = trimToWidth(tr, itemName.toUpperCase(Locale.ROOT), panelW - 14);
+        context.drawText(tr, itemName, x + 7, y + 6, 0xFFEAF2F5, true);
 
-        String weaponName = main.isEmpty()
-                ? "UNARMED"
-                : Formatting.strip(main.getName().getString()).toUpperCase(Locale.ROOT);
-        if (weaponName.length() > 14) weaponName = weaponName.substring(0, 14);
-
-        int[] ammo = extractAmmoInfo(main); // [mag, reserve], or [-1, -1] if non-gun
-        boolean hasAmmo = ammo[0] >= 0;
-
-        // Right-most weapon icon card + [Q] / [E] tactical slots
-        int cardW = 54;
-        int cardH = 38;
-        int cardX = sw - cardW - 10;
-        int cardY = sh - cardH - 12;
-
-        context.fill(cardX, cardY, cardX + cardW, cardY + 22, PANEL_DARK);
-        context.fill(cardX, cardY, cardX + cardW, cardY + 1, NEON_GREEN_DIM);
-        if (!main.isEmpty()) {
-            context.drawItem(main, cardX + 19, cardY + 3);
+        Integer ammo = extractAmmoInfo(main);
+        if (ammo != null) {
+            drawAmmoTicks(context, x + 7, y + 20, 0xFF8FB7CC);
+            String ammoStr = String.valueOf(ammo);
+            int aw = tr.getWidth(ammoStr);
+            context.drawText(tr, ammoStr, rightX - aw - 8, y + 19, 0xFFFFFFFF, true);
+        } else {
+            context.drawText(tr, "READY", x + 7, y + 19, 0xFF6E828C, false);
         }
-        // Subtle rarity/tier pip
-        context.fill(cardX + 3, cardY + 3, cardX + 6, cardY + 6, NEON_GREEN);
+    }
 
-        // Tactical [Q] & Lethal [E] mini boxes under weapon card
-        int boxW = 25;
-        int boxH = 14;
-        ItemStack qItem = player.getInventory().getStack(6);
-        ItemStack eItem = player.getInventory().getStack(7);
-        drawQuickSlot(context, tr, qItem, "Q", cardX, cardY + 24, boxW, boxH);
-        drawQuickSlot(context, tr, eItem, "E", cardX + boxW + 4, cardY + 24, boxW, boxH);
+    // --- PIXEL-ART TACTICAL ICONS ---
+    private static void drawRoundedBadgeOne(DrawContext ctx, int x, int y, int bgCol, int fgCol) {
+        ctx.fill(x + 1, y, x + 8, y + 9, bgCol);
+        ctx.fill(x, y + 1, x + 9, y + 8, bgCol);
+        // Crisp '1'
+        ctx.fill(x + 4, y + 2, x + 5, y + 7, fgCol);
+        ctx.fill(x + 3, y + 3, x + 4, y + 4, fgCol);
+        ctx.fill(x + 3, y + 6, x + 6, y + 7, fgCol);
+    }
 
-        // Ammo corner-bracket block to the left of the weapon card
-        int ammoW = 78;
-        int ammoH = 38;
-        int ammoX = cardX - ammoW - 6;
-        int ammoY = cardY;
+    private static void drawSelfReviveBadge(DrawContext ctx, int x, int y, boolean hasStim, boolean downed) {
+        int ring = downed ? COL_RED : (hasStim ? COL_GOLD : 0x8835454E);
+        int fill = downed ? 0xEE240707 : (hasStim ? 0xEE1C1404 : 0xCC0D1418);
+        int cross = downed ? 0xFFFF6666 : (hasStim ? 0xFFFFE066 : 0x8852636C);
 
-        context.fill(ammoX, ammoY, ammoX + ammoW, ammoY + ammoH, 0x7A09120D);
-        // Subtle corner brackets matching ref HUD
-        int brk = 5;
-        int bc = 0xAA2EFF7A;
-        context.fill(ammoX, ammoY, ammoX + brk, ammoY + 1, bc);
-        context.fill(ammoX, ammoY, ammoX + 1, ammoY + brk, bc);
-        context.fill(ammoX + ammoW - brk, ammoY, ammoX + ammoW, ammoY + 1, bc);
-        context.fill(ammoX + ammoW - 1, ammoY, ammoX + ammoW, ammoY + brk, bc);
-        context.fill(ammoX, ammoY + ammoH - 1, ammoX + brk, ammoY + ammoH, bc);
-        context.fill(ammoX, ammoY + ammoH - brk, ammoX + 1, ammoY + ammoH, bc);
-        context.fill(ammoX + ammoW - brk, ammoY + ammoH - 1, ammoX + ammoW, ammoY + ammoH, bc);
-        context.fill(ammoX + ammoW - 1, ammoY + ammoH - brk, ammoX + ammoW, ammoY + ammoH, bc);
+        // 9x9 circular badge
+        ctx.fill(x + 1, y, x + 8, y + 9, ring);
+        ctx.fill(x, y + 1, x + 9, y + 8, ring);
+        ctx.fill(x + 2, y + 1, x + 7, y + 8, fill);
+        ctx.fill(x + 1, y + 2, x + 8, y + 7, fill);
+        // '+' cross
+        ctx.fill(x + 4, y + 2, x + 5, y + 7, cross);
+        ctx.fill(x + 2, y + 4, x + 7, y + 5, cross);
+    }
 
-        // Big mag readout
-        String magText = hasAmmo ? String.valueOf(ammo[0]) : (main.isEmpty() ? "--" : String.valueOf(main.getCount()));
-        String resText = hasAmmo && ammo[1] >= 0 ? String.valueOf(ammo[1]) : (off.isEmpty() ? "" : "+" + off.getCount());
+    private static void drawMedCrossIcon(DrawContext ctx, int x, int y, int col) {
+        ctx.fill(x + 2, y, x + 5, y + 7, col);
+        ctx.fill(x, y + 2, x + 7, y + 5, col);
+    }
 
-        MatrixStack ms = context.getMatrices();
-        ms.push();
-        ms.translate(ammoX + 8, ammoY + 6, 0.0f);
-        ms.scale(1.65f, 1.65f, 1.0f);
-        int magColor = (hasAmmo && ammo[0] <= 5) ? 0xFFFF5252 : 0xFFEAFCEB;
-        context.drawText(tr, magText, 0, 0, magColor, true);
-        ms.pop();
-
-        if (!resText.isEmpty()) {
-            context.drawText(tr, resText, ammoX + ammoW - tr.getWidth(resText) - 8, ammoY + 11, TEXT_MUTED, false);
+    private static void drawMiniVestIcon(DrawContext ctx, int x, int y, int armorType, int col) {
+        if (armorType == 7) {
+            ctx.fill(x, y, x + 9, y + 8, 0x33FFA800);
         }
-
-        // Weapon name + fire-mode indicator [B]
-        context.drawText(tr, weaponName, ammoX + 8, ammoY + 26, 0xFFDCE4E8, false);
-        drawKeyCap(context, tr, "B", ammoX + ammoW / 2, ammoY + ammoH + 2);
+        ctx.fill(x + 1, y, x + 3, y + 2, col);
+        ctx.fill(x + 6, y, x + 8, y + 2, col);
+        ctx.fill(x + 1, y + 1, x + 8, y + 7, col);
+        ctx.fill(x + 2, y + 7, x + 7, y + 8, col);
+        // Neck cutout
+        ctx.fill(x + 3, y, x + 6, y + 2, 0xCC06090B);
+        if (armorType > 0) {
+            int centerCol = lerpColor(col, 0xFFFFFFFF, 0.35f);
+            ctx.fill(x + 2, y + 3, x + 7, y + 6, centerCol);
+            if (armorType == 7) {
+                ctx.fill(x + 3, y + 4, x + 6, y + 5, 0xFFFFF3B0);
+            } else if (armorType == 3 || armorType == 6) {
+                ctx.fill(x + 4, y + 4, x + 5, y + 5, 0xFF0A2414);
+            } else if (armorType == 4) {
+                ctx.fill(x + 2, y + 2, x + 7, y + 3, 0xFFFFFFFF);
+            }
+        }
     }
 
-    private static void drawQuickSlot(DrawContext context, TextRenderer tr, ItemStack stack,
-                                      String key, int x, int y, int w, int h) {
-        context.fill(x, y, x + w, y + h, PANEL_DARK);
-        context.fill(x, y, x + w, y + 1, PANEL_BORDER);
-        String count = stack.isEmpty() ? "00" : String.format(Locale.ROOT, "%02d", Math.min(99, stack.getCount()));
-        context.drawText(tr, count, x + (w - tr.getWidth(count)) / 2, y + 3, stack.isEmpty() ? TEXT_MUTED : 0xFFFFFFFF, false);
-        drawKeyCap(context, tr, key, x + w / 2, y + h + 2);
+    private static void drawLargeVestIcon(DrawContext ctx, int x, int y, int armorType, int col) {
+        if (armorType == 7) {
+            ctx.fill(x - 1, y + 1, x + 13, y + 12, 0x33FFA800);
+        }
+        int shell = armorType > 0 ? modulateRgb(col, 0.55f) : col;
+        // Shoulder straps & main plate carrier body
+        ctx.fill(x + 1, y, x + 4, y + 3, shell);
+        ctx.fill(x + 8, y, x + 11, y + 3, shell);
+        ctx.fill(x + 1, y + 2, x + 11, y + 11, shell);
+        ctx.fill(x + 2, y + 11, x + 10, y + 12, shell);
+        // Side cummerbund wings
+        ctx.fill(x, y + 6, x + 1, y + 9, shell);
+        ctx.fill(x + 11, y + 6, x + 12, y + 9, shell);
+        // Neck cutout
+        ctx.fill(x + 4, y + 2, x + 8, y + 3, 0xDD070C10);
+
+        if (armorType > 0) {
+            // Front inserted ballistic plate
+            if (armorType == 8) {
+                ctx.fill(x + 3, y + 4, x + 6, y + 9, COL_LIGHT_PURPLE);
+                ctx.fill(x + 6, y + 4, x + 9, y + 9, COL_GOLD);
+            } else {
+                ctx.fill(x + 3, y + 4, x + 9, y + 9, col);
+                ctx.fill(x + 3, y + 4, x + 9, y + 5, lerpColor(col, 0xFFFFFFFF, 0.45f));
+            }
+            if (armorType == 7) {
+                ctx.fill(x + 4, y + 6, x + 8, y + 7, 0xFFFFF3B0);
+            } else if (armorType == 3 || armorType == 6) {
+                // Bio-gel '+' core
+                ctx.fill(x + 5, y + 5, x + 7, y + 8, 0xFFE8FFF2);
+                ctx.fill(x + 4, y + 6, x + 8, y + 7, 0xFFE8FFF2);
+            } else if (armorType == 4) {
+                // Reinforced upper rib
+                ctx.fill(x + 2, y + 3, x + 10, y + 4, 0xFFFFFFFF);
+            }
+        }
     }
 
-    private static void drawKeyCap(DrawContext context, TextRenderer tr, String key, int centerX, int y) {
-        int kw = Math.max(9, tr.getWidth(key) + 4);
-        int x = centerX - kw / 2;
-        context.fill(x, y, x + kw, y + 9, 0xEEEDF2F4);
-        context.drawText(tr, key, centerX - tr.getWidth(key) / 2, y + 1, 0xFF0A0D0E, false);
+    private static void drawEmptyHelmetIcon(DrawContext ctx, int x, int y, int col) {
+        ctx.fill(x + 3, y, x + 9, y + 1, col);
+        ctx.fill(x + 2, y + 1, x + 10, y + 2, col);
+        ctx.fill(x + 1, y + 2, x + 11, y + 7, col);
+        ctx.fill(x + 1, y + 7, x + 4, y + 9, col);
+        ctx.fill(x + 8, y + 5, x + 12, y + 6, lerpColor(col, 0xFFFFFFFF, 0.2f));
+        // Visor cutout
+        ctx.fill(x + 6, y + 4, x + 10, y + 6, 0xCC070C10);
     }
 
-    private static void renderDirectionalDamageArcs(DrawContext context, ClientPlayerEntity player,
-                                                    float cx, float cy, float tickDelta, long now) {
-        List<CombatTracker.DamageArc> arcs = CombatTracker.getDamageArcs();
-        if (arcs.isEmpty()) return;
+    private static void drawEmptyBootsIcon(DrawContext ctx, int x, int y, int col) {
+        ctx.fill(x + 2, y, x + 6, y + 6, col);
+        ctx.fill(x + 2, y + 6, x + 10, y + 9, col);
+        ctx.fill(x + 9, y + 7, x + 11, y + 9, col);
+        // Sole tread
+        ctx.fill(x + 1, y + 9, x + 11, y + 10, modulateRgb(col, 0.65f));
+        // Lace notches
+        ctx.fill(x + 5, y + 2, x + 6, y + 3, 0xCC070C10);
+        ctx.fill(x + 5, y + 4, x + 6, y + 5, 0xCC070C10);
+    }
 
-        double yawRad = Math.toRadians(player.getYaw(tickDelta));
+    private static void drawPlateStackIcon(DrawContext ctx, int x, int y, int col) {
+        int back = modulateRgb(col, 0.62f);
+        // Back offset plate
+        ctx.fill(x + 2, y, x + 7, y + 1, back);
+        ctx.fill(x + 1, y + 1, x + 8, y + 7, back);
+        // Front chamfered DMZ plate
+        ctx.fill(x + 5, y + 2, x + 10, y + 3, col);
+        ctx.fill(x + 4, y + 3, x + 11, y + 9, col);
+        ctx.fill(x + 5, y + 3, x + 10, y + 4, lerpColor(col, 0xFFFFFFFF, 0.45f));
+        ctx.fill(x + 7, y + 5, x + 8, y + 7, 0x99070C10);
+    }
+
+    private static void drawAmmoTicks(DrawContext ctx, int x, int y, int col) {
+        for (int i = 0; i < 3; i++) {
+            int bx = x + i * 3;
+            ctx.fill(bx, y + 1, bx + 2, y + 6, col);
+            ctx.fill(bx, y, bx + 1, y + 1, 0xFFFFFFFF);
+        }
+    }
+
+    // --- COMBAT FEEDBACK (UNCHANGED) ---
+    private static void renderDirectionalDamageArcs(DrawContext context, ClientPlayerEntity player, float cx, float cy) {
+        long now = System.currentTimeMillis();
+        double yawRad = Math.toRadians(player.getYaw());
         double fx = -Math.sin(yawRad);
         double fz = Math.cos(yawRad);
         double rx = -Math.cos(yawRad);
         double rz = -Math.sin(yawRad);
 
-        float radius = 34.0f;
-        MatrixStack matrices = context.getMatrices();
+        for (CombatTracker.DamageArc arc : CombatTracker.getDamageArcs()) {
+            if (!arc.directional) continue;
+            float progress = (now - arc.startMs) / (float) arc.durationMs;
+            if (progress < 0.0f || progress >= 1.0f) continue;
 
-        for (CombatTracker.DamageArc arc : arcs) {
-            long age = now - arc.startTimeMs;
-            if (age < 0 || age >= arc.durationMs) continue;
+            float alpha = (1.0f - progress);
+            int col = (Math.round(alpha * 225.0f) << 24) | 0xFF2B2B;
 
             double forwardDot = arc.worldDirX * fx + arc.worldDirZ * fz;
             double rightDot = arc.worldDirX * rx + arc.worldDirZ * rz;
-            if (!Double.isFinite(forwardDot) || !Double.isFinite(rightDot)) continue;
+            float deg = (float) Math.toDegrees(Math.atan2(rightDot, forwardDot));
 
-            float screenAngleRad = (float) Math.atan2(rightDot, forwardDot);
-            float t = age / (float) arc.durationMs;
-            float fade = (1.0f - t) * (1.0f - 0.15f * t);
-            int alpha = Math.round(MathHelper.clamp(fade * arc.intensity, 0.0f, 1.0f) * 235.0f);
-            if (alpha <= 4) continue;
-
-            int color = (alpha << 24) | 0xFF2B2B;
-            int core = (alpha << 24) | 0xFF8A80;
-
+            MatrixStack matrices = context.getMatrices();
             matrices.push();
-            matrices.translate(cx, cy, 0.0f);
-            matrices.multiply(RotationAxis.POSITIVE_Z.rotation(screenAngleRad));
+            try {
+                matrices.translate(cx, cy, 0.0f);
+                matrices.multiply(RotationAxis.POSITIVE_Z.rotationDegrees(deg));
+                context.fill(-12, -46, 12, -43, col);
+                context.fill(-6, -48, 6, -46, col);
+            } finally {
+                matrices.pop();
+            }
+        }
+    }
 
-            // Crisp tapered directional chevron pointing toward threat source (0, -radius)
-            int r = Math.round(radius);
-            context.fill(-12, -r, 12, -r + 2, color);
-            context.fill(-7, -r - 2, 7, -r, core);
-            context.fill(-3, -r - 4, 3, -r - 2, core);
+    private static void renderHitmarker(DrawContext context, int cx, int cy) {
+        CombatTracker.HitType type = CombatTracker.getActiveHitType();
+        if (type == CombatTracker.HitType.NONE) return;
+
+        long elapsed = System.currentTimeMillis() - CombatTracker.getHitStartMs();
+        long dur = (type == CombatTracker.HitType.KILL) ? 380L : 220L;
+        if (elapsed < 0 || elapsed >= dur) return;
+
+        float t = elapsed / (float) dur;
+        int alpha = Math.round((1.0f - t) * 255.0f);
+        int rgb = switch (type) {
+            case ARMOR -> 0x3CD6FF;
+            case TEMPERED_OR_ARMORED -> 0xFFC940;
+            case ARMOR_CRACK -> 0x4CE8FF;
+            case KILL -> 0xFF2E2E;
+            default -> 0xFFFFFF;
+        };
+        int col = (alpha << 24) | rgb;
+        int outline = (Math.round(alpha * 0.65f) << 24);
+
+        int gap = (type == CombatTracker.HitType.ARMOR_CRACK) ? 5 : 4;
+        int len = (type == CombatTracker.HitType.KILL || type == CombatTracker.HitType.ARMOR_CRACK) ? 6 : 4;
+
+        MatrixStack matrices = context.getMatrices();
+        matrices.push();
+        try {
+            matrices.translate(cx, cy, 0.0f);
+            matrices.multiply(RotationAxis.POSITIVE_Z.rotationDegrees(45.0f));
+            drawSymArm(context, -(gap + len), -gap, true, col, outline);
+            drawSymArm(context, gap, gap + len, true, col, outline);
+            drawSymArm(context, -(gap + len), -gap, false, col, outline);
+            drawSymArm(context, gap, gap + len, false, col, outline);
+
+            if (type == CombatTracker.HitType.KILL || type == CombatTracker.HitType.ARMOR_CRACK) {
+                int g2 = gap + len + 2;
+                int l2 = 2;
+                drawSymArm(context, -(g2 + l2), -g2, true, col, outline);
+                drawSymArm(context, g2, g2 + l2, true, col, outline);
+                drawSymArm(context, -(g2 + l2), -g2, false, col, outline);
+                drawSymArm(context, g2, g2 + l2, false, col, outline);
+            }
+        } finally {
             matrices.pop();
         }
     }
 
-    private static void renderHitmarker(DrawContext context, float cx, float cy, long now) {
-        CombatTracker.HitType type = CombatTracker.getActiveHitType();
-        if (type == null) return;
-
-        long age = now - CombatTracker.getHitStartMs();
-        if (age < 0 || age >= type.durationMs) return;
-
-        float t = age / (float) type.durationMs;
-        // Hold crisp at full brightness for the first 55%, then fade smoothly
-        float alphaF = t < 0.55f ? 1.0f : (1.0f - (t - 0.55f) / 0.45f);
-        int alpha = Math.round(MathHelper.clamp(alphaF, 0.0f, 1.0f) * 255.0f);
-        if (alpha <= 6) return;
-
-        int rgb = switch (type) {
-            case KILL -> 0xFF2E2E;
-            case CRIT_OR_ARMOR -> 0xFFD54F;
-            case NORMAL -> 0xFFFFFF;
-        };
-        int col = (alpha << 24) | rgb;
-        int outline = (Math.round(alpha * 0.75f) << 24) | 0x0A0A0A;
-
-        // Sharp pop-in animation (1.35x -> 1.0x over first 65 ms)
-        float pop = age < 65L ? 1.0f + 0.35f * (1.0f - age / 65.0f) : 1.0f;
-        int gap = type == CombatTracker.HitType.KILL ? 4 : 3;
-        int len = type == CombatTracker.HitType.KILL ? 8 : 6;
-
-        MatrixStack matrices = context.getMatrices();
-        matrices.push();
-        matrices.translate(cx, cy, 0.0f);
-        matrices.scale(pop, pop, 1.0f);
-        matrices.multiply(RotationAxis.POSITIVE_Z.rotationDegrees(45.0f));
-
-        // 1px sharp X-arms with dark backing outline (pops on desert sand AND dark halls)
-        // Top, Bottom, Left, Right in 45-degree rotated space
-        drawArm(context, -1, -(gap + len), 1, -gap, outline, col, true);
-        drawArm(context, -1, gap, 1, gap + len, outline, col, true);
-        drawArm(context, -(gap + len), -1, -gap, 1, outline, col, false);
-        drawArm(context, gap, -1, gap + len, 1, outline, col, false);
-
-        // Double-X echo lines for kills
-        if (type == CombatTracker.HitType.KILL) {
-            int g2 = gap + 4;
-            int l2 = 4;
-            context.fill(-1, -(g2 + l2), 1, -g2, col);
-            context.fill(-1, g2, 1, g2 + l2, col);
-            context.fill(-(g2 + l2), -1, -g2, 1, col);
-            context.fill(g2, -1, g2 + l2, 1, col);
-        }
-
-        matrices.pop();
-    }
-
-    private static void drawArm(DrawContext context, int x1, int y1, int x2, int y2,
-                                int outline, int color, boolean vertical) {
-        context.fill(x1 - 1, y1 - 1, x2 + 1, y2 + 1, outline);
+    private static void drawSymArm(DrawContext context, int start, int end, boolean vertical, int col, int outline) {
         if (vertical) {
-            context.fill(0, y1, 1, y2, color);
+            context.fill(-1, start - 1, 2, end + 1, outline);
+            context.fill(0, start, 1, end, col);
         } else {
-            context.fill(x1, 0, x2, 1, color);
+            context.fill(start - 1, -1, end + 1, 2, outline);
+            context.fill(start, 0, end, 1, col);
         }
     }
 
-    private static int readPlateCount(ClientPlayerEntity player) {
-        int sb = readScoreboardValue(player, "dmz_plates", "plates", "armor_plates");
-        if (sb > 0) return sb;
-        int count = 0;
+    private static void renderStatusBanner(DrawContext context, TextRenderer tr, int cx, int cy) {
+        if (CombatTracker.isDowned()) {
+            int timer = CombatTracker.getDownedTimerSeconds();
+            int hpPct = CombatTracker.getDownedHpPercent();
+            String tStr = (timer >= 999) ? "∞" : (timer + "s");
+            String msg = "DOWNED  " + tStr + "  |  HP " + hpPct + "%";
+            int mw = tr.getWidth(msg);
+            int bx = cx - mw / 2 - 8;
+            int by = cy + 32;
+            context.fill(bx, by, bx + mw + 16, by + 18, 0xCC180606);
+            context.fill(bx, by, bx + mw + 16, by + 1, COL_RED);
+            context.drawText(tr, msg, cx - mw / 2, by + 4, 0xFFFFE5E5, false);
+
+            int barW = mw + 16;
+            context.fill(bx, by + 15, bx + barW, by + 18, 0xFF280A0A);
+            int fillW = Math.round(barW * (hpPct / 100.0f));
+            if (fillW > 0) context.fill(bx, by + 15, bx + fillW, by + 18, COL_RED);
+            return;
+        }
+
+        if (CombatTracker.isArmorCrackActive()) {
+            String msg = "ARMOR CRACKED";
+            int mw = tr.getWidth(msg);
+            int bx = cx - mw / 2 - 6;
+            int by = cy + 34;
+            context.fill(bx, by, bx + mw + 12, by + 13, 0xBB07161C);
+            context.fill(bx, by + 12, bx + mw + 12, by + 13, COL_CYAN);
+            context.drawText(tr, msg, cx - mw / 2, by + 3, COL_CYAN, false);
+        }
+    }
+
+    // --- COLOR & INVENTORY HELPERS ---
+    private static int getVestPrimaryColor(int armorType) {
+        return switch (armorType) {
+            case 1 -> 0xFFDCE6EC;
+            case 2 -> COL_CYAN;
+            case 3, 6 -> 0xFF1FE672;
+            case 4 -> COL_BLUE;
+            case 5 -> COL_PURPLE;
+            case 7 -> COL_GOLD;
+            case 8 -> COL_LIGHT_PURPLE;
+            default -> 0xFF7D8C93;
+        };
+    }
+
+    private static int getGearTierColor(int tier) {
+        return switch (tier) {
+            case 1 -> 0xFFD08D5B; // Leather
+            case 2 -> 0xFFF5C542; // Chainmail / Gold
+            case 3 -> 0xFFD0DCE3; // Iron
+            case 4 -> 0xFF3CD6FF; // Diamond
+            case 5 -> 0xFFA864FF; // Netherite
+            case 6 -> COL_ACCENT; // Special / Modded tactical gear
+            default -> COL_EMPTY_ICON;
+        };
+    }
+
+    private static int modulateRgb(int argb, float factor) {
+        int a = (argb >>> 24) & 0xFF;
+        int r = MathHelper.clamp(Math.round(((argb >> 16) & 0xFF) * factor), 0, 255);
+        int g = MathHelper.clamp(Math.round(((argb >> 8) & 0xFF) * factor), 0, 255);
+        int b = MathHelper.clamp(Math.round((argb & 0xFF) * factor), 0, 255);
+        return (a << 24) | (r << 16) | (g << 8) | b;
+    }
+
+    private static int lerpColor(int a, int b, float t) {
+        t = MathHelper.clamp(t, 0.0f, 1.0f);
+        int aa = (a >>> 24) & 0xFF, ar = (a >> 16) & 0xFF, ag = (a >> 8) & 0xFF, ab = a & 0xFF;
+        int ba = (b >>> 24) & 0xFF, br = (b >> 16) & 0xFF, bg = (b >> 8) & 0xFF, bb = b & 0xFF;
+        return (Math.round(aa + (ba - aa) * t) << 24)
+                | (Math.round(ar + (br - ar) * t) << 16)
+                | (Math.round(ag + (bg - ag) * t) << 8)
+                | Math.round(ab + (bb - ab) * t);
+    }
+
+    private static boolean hasSelfRevive(ClientPlayerEntity player) {
         for (int i = 0; i < player.getInventory().size(); i++) {
             ItemStack st = player.getInventory().getStack(i);
-            if (!st.isEmpty()) {
-                String n = Formatting.strip(st.getName().getString()).toLowerCase(Locale.ROOT);
-                if (n.contains("plate")) count += st.getCount();
+            if (st.isEmpty()) continue;
+            if (st.isOf(Items.BREEZE_ROD)) {
+                String stripped = safeStrip(st.getName().getString()).toLowerCase(Locale.ROOT);
+                if (stripped.contains("self-revive")) return true;
             }
         }
-        return count;
+        return false;
     }
 
-    private static int readScoreboardValue(ClientPlayerEntity player, String... candidates) {
+    private static int countPlates(ClientPlayerEntity player) {
+        int total = 0;
+        for (int i = 0; i < player.getInventory().size(); i++) {
+            ItemStack st = player.getInventory().getStack(i);
+            if (st.isEmpty()) continue;
+            if (st.isOf(Items.NETHERITE_UPGRADE_SMITHING_TEMPLATE)) {
+                total += st.getCount();
+                continue;
+            }
+            String stripped = safeStrip(st.getName().getString()).toLowerCase(Locale.ROOT);
+            if (stripped.contains("armor plate")) {
+                total += st.getCount();
+            }
+        }
+        return total;
+    }
+
+    private static Integer extractAmmoInfo(ItemStack stack) {
+        if (stack == null || stack.isEmpty()) return null;
         try {
-            Scoreboard sb = player.getScoreboard();
-            if (sb == null) return 0;
-            ScoreHolder holder = ScoreHolder.fromName(player.getNameForScoreboard());
-            for (ScoreboardObjective obj : sb.getObjectives()) {
-                String name = obj.getName().toLowerCase(Locale.ROOT);
-                for (String c : candidates) {
-                    if (name.equals(c)) {
-                        ReadableScoreboardScore score = sb.getScore(holder, obj);
-                        if (score != null) return Math.max(0, score.getScore());
-                    }
+            NbtComponent custom = stack.get(DataComponentTypes.CUSTOM_DATA);
+            if (custom == null) return null;
+            NbtCompound nbt = custom.copyNbt();
+            for (String key : AMMO_KEYS) {
+                if (nbt.contains(key)) {
+                    return nbt.getInt(key);
                 }
             }
         } catch (Throwable ignored) {}
-        return 0;
+        return null;
     }
 
-    private static int[] extractAmmoInfo(ItemStack stack) {
-        if (stack.isEmpty()) return new int[]{-1, -1};
-        try {
-            NbtComponent custom = stack.get(DataComponentTypes.CUSTOM_DATA);
-            if (custom != null) {
-                NbtCompound nbt = custom.copyNbt();
-                int mag = firstInt(nbt, "ammo", "Ammo", "ammoCount", "Bullets", "bullets");
-                int res = firstInt(nbt, "reserve", "Reserve", "maxAmmo", "MaxAmmo");
-                if (mag >= 0) return new int[]{mag, res};
-            }
-        } catch (Throwable ignored) {}
-        return new int[]{-1, -1};
+    private static String safeStrip(String s) {
+        if (s == null) return "";
+        String stripped = Formatting.strip(s);
+        return stripped != null ? stripped : s;
     }
 
-    private static int firstInt(NbtCompound nbt, String... keys) {
-        for (String k : keys) {
-            if (nbt.contains(k, 99)) { // 99 = any numeric NBT tag
-                return Math.max(0, nbt.getInt(k));
-            }
-        }
-        return -1;
+    private static String trimToWidth(TextRenderer tr, String s, int maxWidth) {
+        if (s == null) return "";
+        if (tr.getWidth(s) <= maxWidth) return s;
+        return tr.trimToWidth(s, Math.max(8, maxWidth - tr.getWidth(".."))) + "..";
     }
 }

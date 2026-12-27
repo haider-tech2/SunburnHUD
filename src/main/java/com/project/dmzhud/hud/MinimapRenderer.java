@@ -26,11 +26,15 @@ import net.minecraft.world.World;
 import java.util.List;
 
 public final class MinimapRenderer {
-    // Odd size keeps player pinned cleanly on exact center pixel (64, 64)
-    private static final int TEX_SIZE = 129;
+    // Zoomed out ~33% (0.75 screen px per world block => ~117 blocks wide inside 88x88 box)
+    // Odd size 177 pins player on exact center pixel (88, 88) and covers full diagonal + drift
+    private static final float MAP_SCALE = 0.75f;
+    private static final int TEX_SIZE = 177;
     private static final int TEX_HALF = TEX_SIZE / 2;
     private static final int UPDATE_INTERVAL_TICKS = 4;
-    private static final double LUCK_RADAR_RANGE = 96.0;
+    private static final double LUCK_RADAR_RANGE = 120.0;
+
+    private static final int[][] HEIGHTS = new int[TEX_SIZE][TEX_SIZE];
 
     private static NativeImage image = null;
     private static NativeImageBackedTexture texture = null;
@@ -70,9 +74,11 @@ public final class MinimapRenderer {
 
         int px = MathHelper.floor(player.getX());
         int pz = MathHelper.floor(player.getZ());
-        boolean moved = Math.abs(px - lastCenterX) >= 2 || Math.abs(pz - lastCenterZ) >= 2;
+        boolean moved = lastCenterX == Integer.MIN_VALUE
+                || Math.abs(px - lastCenterX) >= 2
+                || Math.abs(pz - lastCenterZ) >= 2;
 
-        if (tickCounter >= UPDATE_INTERVAL_TICKS || moved || lastCenterX == Integer.MIN_VALUE) {
+        if (tickCounter >= UPDATE_INTERVAL_TICKS || moved) {
             tickCounter = 0;
             lastCenterX = px;
             lastCenterZ = pz;
@@ -82,9 +88,17 @@ public final class MinimapRenderer {
 
     private static void ensureTexture(MinecraftClient client) {
         if (texture != null && image != null && textureId != null) return;
-        image = new NativeImage(NativeImage.Format.RGBA, TEX_SIZE, TEX_SIZE, false);
-        texture = new NativeImageBackedTexture(image);
-        textureId = client.getTextureManager().registerDynamicTexture("dmzhud_minimap", texture);
+        try {
+            image = new NativeImage(NativeImage.Format.RGBA, TEX_SIZE, TEX_SIZE, false);
+            texture = new NativeImageBackedTexture(image);
+            try {
+                // Bilinear filtering prevents block shimmer at 0.75x zoom-out
+                texture.setFilter(true, false);
+            } catch (Throwable ignored) {}
+            textureId = client.getTextureManager().registerDynamicTexture("dmzhud_minimap", texture);
+        } catch (Throwable t) {
+            cleanupTexture(client);
+        }
     }
 
     private static void cleanupTexture(MinecraftClient client) {
@@ -112,17 +126,15 @@ public final class MinimapRenderer {
         BlockPos.Mutable pos = new BlockPos.Mutable();
         int bottomY = world.getBottomY();
         int maxY = world.getTopY() - 1;
-        int[][] heights = new int[TEX_SIZE][TEX_SIZE];
 
-        // Pass 1: heights for crisp top-down shading
         for (int tz = 0; tz < TEX_SIZE; tz++) {
             int wz = centerZ + (tz - TEX_HALF);
             for (int tx = 0; tx < TEX_SIZE; tx++) {
                 int wx = centerX + (tx - TEX_HALF);
                 if (!world.isChunkLoaded(wx >> 4, wz >> 4)) {
-                    heights[tz][tx] = Integer.MIN_VALUE;
+                    HEIGHTS[tz][tx] = Integer.MIN_VALUE;
                 } else {
-                    heights[tz][tx] = MathHelper.clamp(
+                    HEIGHTS[tz][tx] = MathHelper.clamp(
                             world.getTopY(Heightmap.Type.WORLD_SURFACE, wx, wz) - 1,
                             bottomY, maxY
                     );
@@ -130,11 +142,10 @@ public final class MinimapRenderer {
             }
         }
 
-        // Pass 2: tinted MapColor -> ABGR for NativeImage
         for (int tz = 0; tz < TEX_SIZE; tz++) {
             int wz = centerZ + (tz - TEX_HALF);
             for (int tx = 0; tx < TEX_SIZE; tx++) {
-                int h = heights[tz][tx];
+                int h = HEIGHTS[tz][tx];
                 if (h == Integer.MIN_VALUE) {
                     image.setColor(tx, tz, abgr(255, 16, 20, 22));
                     continue;
@@ -159,15 +170,13 @@ public final class MinimapRenderer {
                 int g = (rgb >> 8) & 0xFF;
                 int b = rgb & 0xFF;
 
-                // Subtle elevation relief against northern neighbor
                 float shade = 0.88f;
-                if (tz > 0 && heights[tz - 1][tx] != Integer.MIN_VALUE) {
-                    int diff = h - heights[tz - 1][tx];
+                if (tz > 0 && HEIGHTS[tz - 1][tx] != Integer.MIN_VALUE) {
+                    int diff = h - HEIGHTS[tz - 1][tx];
                     if (diff > 0) shade = 1.06f;
                     else if (diff < 0) shade = 0.72f;
                 }
 
-                // Slight tactical desaturation & cool slate wash so player/Luck dots pop
                 float gray = r * 0.299f + g * 0.587f + b * 0.114f;
                 r = MathHelper.clamp(Math.round((r * 0.78f + gray * 0.22f) * shade * 0.90f), 8, 235);
                 g = MathHelper.clamp(Math.round((g * 0.80f + gray * 0.20f) * shade * 0.95f), 10, 240);
@@ -177,54 +186,64 @@ public final class MinimapRenderer {
             }
         }
 
-        texture.upload();
+        try {
+            texture.upload();
+        } catch (Throwable ignored) {}
     }
 
     public static void render(DrawContext context, MinecraftClient client, int x, int y, int size, float tickDelta) {
-        if (textureId == null || client.player == null || client.world == null) return;
+        if (needsReset || size <= 0 || textureId == null || texture == null || client == null
+                || client.player == null || client.world == null) {
+            return;
+        }
+        ClientWorld world = client.world;
+        if (!world.getRegistryKey().equals(lastWorldKey) || lastCenterX == Integer.MIN_VALUE) {
+            return;
+        }
 
         ClientPlayerEntity player = client.player;
-        ClientWorld world = client.world;
         float cx = x + size * 0.5f;
         float cy = y + size * 0.5f;
         float half = size * 0.5f;
         float playerYaw = player.getYaw(tickDelta);
 
-        // Verified rotation: North (-Z) is image top; facing East (-90 yaw) rotates +90 -> top = -90 deg
         float rotDeg = 180.0f - playerYaw;
         double rotRad = Math.toRadians(rotDeg);
         double cosR = Math.cos(rotRad);
         double sinR = Math.sin(rotRad);
 
-        // Backdrop & crisp tactical border
+        // Backdrop & tactical border
         context.fill(x - 2, y - 2, x + size + 2, y + size + 2, 0xCC06090A);
         context.fill(x - 1, y - 1, x + size + 1, y + size + 1, 0x99263136);
 
-        // Map only inside scissor frame
         context.enableScissor(x, y, x + size, y + size);
         try {
             MatrixStack matrices = context.getMatrices();
             matrices.push();
-            matrices.translate(cx, cy, 0.0f);
-            matrices.multiply(RotationAxis.POSITIVE_Z.rotationDegrees(rotDeg));
+            try {
+                matrices.translate(cx, cy, 0.0f);
+                matrices.multiply(RotationAxis.POSITIVE_Z.rotationDegrees(rotDeg));
+                matrices.scale(MAP_SCALE, MAP_SCALE, 1.0f);
 
-            // Sub-block glide offset
-            float offX = (float) (player.getX() - lastCenterX);
-            float offZ = (float) (player.getZ() - lastCenterZ);
-            matrices.translate(-offX, -offZ, 0.0f);
+                float offX = MathHelper.clamp((float) (player.getX() - lastCenterX), -TEX_HALF, TEX_HALF);
+                float offZ = MathHelper.clamp((float) (player.getZ() - lastCenterZ), -TEX_HALF, TEX_HALF);
+                matrices.translate(-offX, -offZ, 0.0f);
 
-            RenderSystem.enableBlend();
-            RenderSystem.defaultBlendFunc();
-            context.drawTexture(textureId, -TEX_HALF, -TEX_HALF, 0.0f, 0.0f, TEX_SIZE, TEX_SIZE, TEX_SIZE, TEX_SIZE);
-            matrices.pop();
+                RenderSystem.enableBlend();
+                RenderSystem.defaultBlendFunc();
+                RenderSystem.setShaderColor(1.0f, 1.0f, 1.0f, 1.0f);
+                context.drawTexture(textureId, -TEX_HALF, -TEX_HALF, 0.0f, 0.0f, TEX_SIZE, TEX_SIZE, TEX_SIZE, TEX_SIZE);
+            } finally {
+                matrices.pop();
+            }
 
-            // Subtle dark vignette edge inside frame
+            // Inner edge vignette
             context.fill(x, y, x + size, y + 3, 0x55000000);
             context.fill(x, y + size - 3, x + size, y + size, 0x55000000);
             context.fill(x, y, x + 3, y + size, 0x55000000);
             context.fill(x + size - 3, y, x + size, y + size, 0x55000000);
 
-            // --- Luck-affected players as radar dots ---
+            // Luck-affected players as radar dots (projected with MAP_SCALE)
             long now = System.currentTimeMillis();
             float pulse = (float) ((now % 1200L) / 1200.0);
             int luckRgb = StatusEffects.LUCK.value().getColor() & 0x00FFFFFF;
@@ -233,7 +252,7 @@ public final class MinimapRenderer {
             int luckB = luckRgb & 0xFF;
 
             for (AbstractClientPlayerEntity other : world.getPlayers()) {
-                if (other == player || other.isRemoved() || !other.isAlive()) continue;
+                if (other == player || other.isRemoved() || !other.isAlive() || other.isSpectator()) continue;
                 if (!hasLuckEffect(other, luckR, luckG, luckB)) continue;
 
                 double dx = other.getX() - player.getX();
@@ -241,8 +260,8 @@ public final class MinimapRenderer {
                 double dist = Math.hypot(dx, dz);
                 if (dist > LUCK_RADAR_RANGE) continue;
 
-                double sx = dx * cosR - dz * sinR;
-                double sy = dx * sinR + dz * cosR;
+                double sx = (dx * cosR - dz * sinR) * MAP_SCALE;
+                double sy = (dx * sinR + dz * cosR) * MAP_SCALE;
 
                 boolean clamped = false;
                 double maxOff = half - 5.0;
@@ -266,8 +285,7 @@ public final class MinimapRenderer {
                     context.fill(dotX + ringR - 1, dotY - ringR, dotX + ringR, dotY + ringR, ringCol);
                 }
 
-                // Crisp crimson dot with dark outline
-                int dotHalf = clamped ? 2 : 2;
+                int dotHalf = 2;
                 context.fill(dotX - dotHalf - 1, dotY - dotHalf - 1, dotX + dotHalf + 1, dotY + dotHalf + 1, 0xCC0A0A0A);
                 context.fill(dotX - dotHalf, dotY - dotHalf, dotX + dotHalf, dotY + dotHalf, 0xFFFF2E2E);
             }
@@ -275,7 +293,7 @@ public final class MinimapRenderer {
             context.disableScissor();
         }
 
-        // Neon green corner brackets (Project Sunburn accent)
+        // Neon green corner brackets
         int accent = 0xEE2EFF7A;
         int bl = 6;
         context.fill(x - 2, y - 2, x - 2 + bl, y - 1, accent);
@@ -287,7 +305,7 @@ public final class MinimapRenderer {
         context.fill(x + size + 2 - bl, y + size + 1, x + size + 2, y + size + 2, accent);
         context.fill(x + size + 1, y + size + 2 - bl, x + size + 2, y + size + 2, accent);
 
-        // Center player arrow (always pointing UP)
+        // Center player arrow
         int icx = Math.round(cx);
         int icy = Math.round(cy);
         context.fill(icx - 1, icy - 4, icx + 1, icy + 1, 0xFF0A0D0E);
