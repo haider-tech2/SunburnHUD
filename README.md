@@ -1,26 +1,43 @@
-# SUNBURN Tactical HUD (Fabric 1.21.1)
+# SunburnHUD
 
-Client-side Minecraft 1.21.1 Fabric mod providing:
-- **Top Sliding Compass** with dark translucent backing, neon green accent strip, and bearing readout (`000°–359°`)
-- **Scaling Plate Bar** rendered cleanly above the vanilla health/hunger HUD (maps armor `0–20` to 3 tactical plates out of the box)
-- **Full-Screen Red Damage Vignette** with smooth alpha decay on hit + pulsing low-HP warning (`<= 3 hearts`)
+**Proprietary client-side companion mod built exclusively for Project Sunburn.**
 
-## Build Instructions
+> **Platform:** Minecraft `1.21.1` (Fabric)  
+> **Visibility:** Private / Restricted  
+> **License:** All Rights Reserved
 
-Requires **Java 21**.
+---
 
-1. Extract this zip.
-2. If you don't already have the Gradle wrapper (`gradlew`), run:
-   ```bash
-   gradle wrapper --gradle-version 8.10
-   ```
-   (Or open the folder directly in **IntelliJ IDEA** — it auto-imports and builds via Loom.)
-3. Compile the JAR:
-   ```bash
-   ./gradlew build
-   ```
-4. Grab the compiled mod JAR from:
-   ```
-   build/libs/dmzhud-1.0.0.jar
-   ```
-5. Drop it in `.minecraft/mods` alongside **Fabric API** for `1.21.1`.
+## ⛔ Notice — Not For Public Use
+
+This repository and its contents are **strictly private and proprietary**. **SunburnHUD** is developed exclusively for use within the official **Project Sunburn** server environment and is **not** open-source, freeware, or licensed for public use of any kind.
+
+Access to this repository does **not** grant permission to use, copy, compile, distribute, or modify any part of this project.
+
+## Restrictions
+
+Without prior explicit written permission from the author, you may **not**:
+
+- **Use** this mod, its source code, or any compiled builds outside of authorized **Project Sunburn** playtesting or gameplay sessions.
+- **Copy, clone, fork, or archive** any portion of the repository or its assets.
+- **Redistribute, re-upload, mirror, or share** source files, compiled `.jar` files, or modified builds anywhere (including mod platforms, Discord servers, or third-party sites).
+- **Modify, adapt, decompile, or create derivative works** based on this project.
+- **Claim ownership** or republish any part of this project as your own.
+
+## Authorized Access
+
+Only **Project Sunburn** administrators, developers, and explicitly approved players connecting to the official server are authorized to receive or run builds of **SunburnHUD**.
+
+## License
+
+**Copyright © 2026 `haider-tech2` / Project Sunburn. All Rights Reserved.**
+
+No open-source or public license is granted for this repository. All rights not expressly granted in writing remain exclusively reserved by the copyright holder.
+
+## Disclaimer
+
+This is an unofficial modification for Minecraft and is **not** affiliated with, endorsed by, sponsored by, or specifically approved by Mojang Studios or Microsoft Corporation.
+
+## Contact
+
+For authorized access, permission requests, or takedown/security inquiries, contact **`@haider-tech2`** directly via GitHub.
